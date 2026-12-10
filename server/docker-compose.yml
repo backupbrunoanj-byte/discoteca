@@ -1,0 +1,76 @@
+# App personalizado para o CasaOS.
+# 1) No servidor, dentro da pasta "server":  docker build -t discoteca:latest .
+# 2) No CasaOS: App Store > "+" (Instalar um app personalizado) > Importar > cole este arquivo.
+# 3) Ajuste a pasta de músicas (/DATA/Media/Music) se a sua for outra.
+
+name: discoteca
+services:
+  discoteca:
+    image: discoteca:latest
+    container_name: discoteca
+    restart: unless-stopped
+    ports:
+      - target: 8099
+        published: "8099"
+        protocol: tcp
+    environment:
+      TOKEN: ""             # opcional: senha da API (o app do celular envia junto)
+      SCAN_INTERVAL: "0"    # minutos entre atualizações automáticas; 0 = nunca (não acorda o HD)
+      SCAN_ON_START: "true" # atualização incremental ao iniciar o contêiner
+      GOMEMLIMIT: 48MiB     # pede ao Go para devolver memória cedo
+    volumes:
+      - type: bind
+        source: /DATA/AppData/discoteca
+        target: /data
+      - type: bind
+        source: /DATA/Media/Music
+        target: /music
+        read_only: true     # o servidor só lê as músicas, nunca altera
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    x-casaos:
+      envs:
+        - container: TOKEN
+          description:
+            en_us: Optional API token
+            pt_br: Token opcional para proteger a API
+        - container: SCAN_INTERVAL
+          description:
+            en_us: Minutes between automatic scans (0 = off)
+            pt_br: Minutos entre atualizações automáticas (0 = desligado)
+      ports:
+        - container: "8099"
+          description:
+            en_us: Web UI and API
+            pt_br: Página de configuração e API
+      volumes:
+        - container: /data
+          description:
+            en_us: App data (library index, settings)
+            pt_br: Dados do app (índice e configurações)
+        - container: /music
+          description:
+            en_us: Music root. Choose subfolders inside the app.
+            pt_br: Raiz das músicas. As subpastas são escolhidas dentro do app.
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: discoteca
+  author: você
+  developer: você
+  category: Media
+  title:
+    en_us: Discoteca
+  tagline:
+    en_us: Minimal music server (MP3, FLAC, WAV)
+    pt_br: Servidor de música mínimo (MP3, FLAC, WAV)
+  description:
+    en_us: Serves your music folders to the Discoteca Android app, always streaming the original file.
+    pt_br: Serve suas pastas de música para o app Android Discoteca, sempre enviando o arquivo original.
+  port_map: "8099"
+  scheme: http
+  index: /

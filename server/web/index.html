@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Discoteca</title>
+<style>
+  :root { --bg:#121212; --card:#1e1e1e; --muted:#9a9a9a; --fg:#eee; --acc:#1db954; --err:#e5534b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:16px 20px; border-bottom:1px solid #2a2a2a; display:flex; align-items:center; gap:12px; }
+  header h1 { font-size:20px; margin:0; }
+  main { max-width:1000px; margin:0 auto; padding:20px; display:grid; gap:20px; }
+  section { background:var(--card); border-radius:10px; padding:16px 18px; }
+  h2 { font-size:15px; margin:0 0 12px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+  button { background:var(--acc); color:#000; border:0; border-radius:20px; padding:7px 16px; font-weight:600; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--fg); border:1px solid #444; }
+  button:disabled { opacity:.5; cursor:default; }
+  ul { list-style:none; margin:0; padding:0; }
+  li.row { display:flex; align-items:center; justify-content:space-between; padding:7px 0; border-bottom:1px solid #2a2a2a; gap:10px; }
+  li.row:last-child { border-bottom:0; }
+  code { color:#cfcfcf; word-break:break-all; }
+  .stats { display:flex; gap:28px; flex-wrap:wrap; align-items:center; }
+  .stat b { display:block; font-size:24px; }
+  .stat span { color:var(--muted); font-size:13px; }
+  .muted { color:var(--muted); font-size:13px; }
+  .err { color:var(--err); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:14px; }
+  .album { cursor:pointer; }
+  .album img, .album .ph { width:100%; aspect-ratio:1; object-fit:cover; border-radius:6px; background:#2a2a2a; display:block; }
+  .album .t { font-size:14px; margin-top:6px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .album .a { font-size:12px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tracks li { cursor:pointer; }
+  .tracks li:hover { color:var(--acc); }
+  audio { width:100%; margin-top:12px; }
+  input { background:#2a2a2a; border:1px solid #444; color:var(--fg); border-radius:6px; padding:7px 10px; }
+</style>
+</head>
+<body>
+<header><h1>🎵 Discoteca</h1><span class="muted">configuração do servidor</span></header>
+<main>
+  <section>
+    <h2>Biblioteca</h2>
+    <div class="stats">
+      <div class="stat"><b id="sTracks">–</b><span>faixas</span></div>
+      <div class="stat"><b id="sAlbums">–</b><span>álbuns</span></div>
+      <div class="stat"><span id="sLast"></span></div>
+      <button id="btnScan">Atualizar biblioteca</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Pastas na biblioteca</h2>
+    <ul id="folders"></ul>
+    <p class="muted" id="foldersHint"></p>
+    <button id="btnSave" disabled>Salvar e atualizar</button>
+    <span id="saveMsg" class="muted"></span>
+  </section>
+
+  <section>
+    <h2>Adicionar pasta</h2>
+    <div class="muted">Mostrando: <code id="bPath"></code></div>
+    <ul id="browser"></ul>
+  </section>
+
+  <section>
+    <h2>Testar reprodução</h2>
+    <div id="albumView"></div>
+    <div class="grid" id="albums"></div>
+  </section>
+</main>
+
+<script>
+let token = "";
+try { token = localStorage.getItem("discoteca-token") || ""; } catch (e) {}
+let folders = [], root = "/music", dirty = false;
+
+const $ = (id) => document.getElementById(id);
+const withToken = (url) => token ? url + (url.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token) : url;
+
+async function api(path, opts = {}) {
+  const res = await fetch(withToken(path), opts);
+  if (res.status === 401) {
+    token = prompt("Este servidor exige um token (variável TOKEN). Digite-o:") || "";
+    try { localStorage.setItem("discoteca-token", token); } catch (e) {}
+    return api(path, opts);
+  }
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  kids.forEach(k => e.append(k));
+  return e;
+}
+
+function fmtTime(s) {
+  s = Math.round(s || 0);
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+
+async function loadStatus() {
+  const s = await api("/api/status");
+  $("sTracks").textContent = s.tracks;
+  $("sAlbums").textContent = s.albums;
+  $("btnScan").disabled = s.scanning;
+  $("sLast").textContent = s.scanning ? "Atualizando…" :
+    (s.lastScan && !s.lastScan.startsWith("0001")) ?
+      `Última atualização: ${new Date(s.lastScan).toLocaleString("pt-BR")} (${s.lastScanSeconds.toFixed(1)} s, ${s.lastParsed} arquivos lidos)` : "";
+  return s;
+}
+
+function renderFolders() {
+  const ul = $("folders");
+  ul.innerHTML = "";
+  folders.forEach((f, i) => {
+    const rm = el("button", { className: "ghost", textContent: "Remover" });
+    rm.onclick = () => { folders.splice(i, 1); dirty = true; renderFolders(); };
+    ul.append(el("li", { className: "row" }, el("code", { textContent: f }), rm));
+  });
+  $("foldersHint").textContent = folders.length ? "" :
+    "Nenhuma pasta selecionada. Adicione pelo menos uma abaixo.";
+  $("btnSave").disabled = !dirty;
+}
+
+async function browse(path) {
+  const d = await api("/api/browse?path=" + encodeURIComponent(path || root));
+  $("bPath").textContent = d.path;
+  const ul = $("browser");
+  ul.innerHTML = "";
+  const addHere = el("button", { textContent: "Adicionar esta pasta" });
+  addHere.onclick = () => addFolder(d.path);
+  ul.append(el("li", { className: "row" }, el("span", { className: "muted", textContent: "Esta pasta inteira" }), addHere));
+  if (d.parent) {
+    const up = el("button", { className: "ghost", textContent: "⬆ Voltar" });
+    up.onclick = () => browse(d.parent);
+    ul.append(el("li", { className: "row" }, el("span", { textContent: ".." }), up));
+  }
+  d.dirs.forEach(dir => {
+    const open = el("button", { className: "ghost", textContent: "Abrir" });
+    open.onclick = () => browse(dir.path);
+    const add = el("button", { textContent: "Adicionar" });
+    add.onclick = () => addFolder(dir.path);
+    ul.append(el("li", { className: "row" }, el("span", { textContent: "📁 " + dir.name }), el("span", {}, open, " ", add)));
+  });
+}
+
+function addFolder(p) {
+  if (!folders.includes(p)) { folders.push(p); dirty = true; renderFolders(); }
+}
+
+async function save() {
+  $("saveMsg").textContent = "Salvando…";
+  try {
+    const r = await api("/api/folders", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ folders }) });
+    folders = r.folders; dirty = false; renderFolders();
+    $("saveMsg").textContent = "Salvo. Atualizando biblioteca…";
+    poll();
+  } catch (e) {
+    $("saveMsg").innerHTML = ""; $("saveMsg").append(el("span", { className: "err", textContent: e.message }));
+  }
+}
+
+async function poll() {
+  const s = await loadStatus();
+  if (s.scanning) setTimeout(poll, 1000);
+  else { $("saveMsg").textContent = ""; loadAlbums(); }
+}
+
+async function loadAlbums() {
+  const list = await api("/api/albums");
+  const grid = $("albums");
+  grid.innerHTML = "";
+  list.forEach(a => {
+    const img = a.hasCover ? el("img", { src: withToken("/api/cover/" + a.id), loading: "lazy", alt: "" }) : el("div", { className: "ph" });
+    const card = el("div", { className: "album" }, img, el("div", { className: "t", textContent: a.name }), el("div", { className: "a", textContent: a.artist }));
+    card.onclick = () => openAlbum(a.id);
+    grid.append(card);
+  });
+}
+
+async function openAlbum(id) {
+  const { album, tracks } = await api("/api/albums/" + id);
+  const view = $("albumView");
+  view.innerHTML = "";
+  const audio = el("audio", { controls: true });
+  const ul = el("ul", { className: "tracks" });
+  tracks.forEach(t => {
+    const li = el("li", { className: "row" },
+      el("span", { textContent: `${t.track || "•"}. ${t.title}` }),
+      el("span", { className: "muted", textContent: `${t.format.toUpperCase()} · ${(t.size / 1048576).toFixed(1)} MB · ${fmtTime(t.duration)}` }));
+    li.onclick = () => { audio.src = withToken("/api/stream/" + t.id); audio.play(); };
+    ul.append(li);
+  });
+  view.append(el("h3", { textContent: `${album.name} — ${album.artist}` }), ul, audio, el("hr", { style: "border-color:#2a2a2a;margin:16px 0" }));
+  view.scrollIntoView({ behavior: "smooth" });
+}
+
+$("btnScan").onclick = async () => { await api("/api/scan", { method: "POST" }); poll(); };
+$("btnSave").onclick = save;
+
+(async () => {
+  try {
+    const f = await api("/api/folders");
+    root = f.root; folders = f.folders;
+    renderFolders();
+    await browse(root);
+    poll();
+  } catch (e) {
+    document.querySelector("main").prepend(el("section", { className: "err", textContent: "Erro: " + e.message }));
+  }
+})();
+</script>
+</body>
+</html>
