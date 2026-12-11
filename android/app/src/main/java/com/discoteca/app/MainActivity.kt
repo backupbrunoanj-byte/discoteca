@@ -1,52 +1,31 @@
 package com.discoteca.app
 
 import android.content.ComponentName
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import coil.compose.AsyncImage
 import com.google.common.util.concurrent.ListenableFuture
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import java.security.MessageDigest
 
-private val Green = Color(0xFF1DB954)
-private val Muted = Color(0xFF9A9A9A)
-private val Card = Color(0xFF2A2A2A)
+/** Mesmo cálculo do servidor: sha1("artist:" + nome em minúsculas), primeiros 8 bytes em hex. */
+fun artistIdFor(name: String): String =
+    MessageDigest.getInstance("SHA-1").digest(("artist:" + name.lowercase()).toByteArray())
+        .take(8).joinToString("") { "%02x".format(it) }
 
 class MainActivity : ComponentActivity() {
 
@@ -60,6 +39,7 @@ class MainActivity : ComponentActivity() {
                 colorScheme = darkColorScheme(
                     primary = Green,
                     onPrimary = Color.Black,
+                    secondaryContainer = Color(0xFF2A2A2A),
                     background = Color(0xFF121212),
                     surface = Color(0xFF121212),
                 ),
@@ -89,48 +69,30 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// ---------------- estado ----------------
+// ---------------- navegação ----------------
 
-private sealed interface Screen {
-    data object Albums : Screen
-    data class AlbumDetail(val album: Album) : Screen
-    data object Settings : Screen
+sealed interface Route {
+    // abas
+    data object Albums : Route
+    data object Artists : Route
+    data object Search : Route
+
+    // telas empilhadas
+    data class AlbumR(val album: Album) : Route
+    data class AlbumById(val id: String) : Route
+    data class ArtistR(val id: String) : Route
+    data object Now : Route
+    data object Queue : Route
+    data object Settings : Route
 }
 
-private class PlayerUi {
-    var title by mutableStateOf<String?>(null)
-    var artist by mutableStateOf("")
-    var artwork by mutableStateOf<Uri?>(null)
-    var isPlaying by mutableStateOf(false)
-    var hasNext by mutableStateOf(false)
-    var currentId by mutableStateOf<String?>(null)
-}
+private data class Tab(val route: Route, val label: String, val icon: ImageVector)
 
-@Composable
-private fun rememberPlayerUi(c: MediaController?): PlayerUi {
-    val ui = remember { PlayerUi() }
-    DisposableEffect(c) {
-        if (c == null) return@DisposableEffect onDispose {}
-        fun sync() {
-            val md = c.mediaMetadata
-            ui.title = md.title?.toString()
-            ui.artist = md.artist?.toString() ?: ""
-            ui.artwork = md.artworkUri
-            ui.isPlaying = c.isPlaying
-            ui.hasNext = c.hasNextMediaItem()
-            ui.currentId = c.currentMediaItem?.mediaId
-        }
-        val listener = object : Player.Listener {
-            override fun onEvents(player: Player, events: Player.Events) = sync()
-        }
-        c.addListener(listener)
-        sync()
-        onDispose { c.removeListener(listener) }
-    }
-    return ui
-}
-
-// ---------------- app ----------------
+private val tabs = listOf(
+    Tab(Route.Albums, "Álbuns", Ic.Disc),
+    Tab(Route.Artists, "Artistas", Ic.Person),
+    Tab(Route.Search, "Buscar", Ic.Search),
+)
 
 @Composable
 private fun App(controller: MediaController?) {
@@ -139,335 +101,113 @@ private fun App(controller: MediaController?) {
     var token by remember { mutableStateOf(Prefs.token(ctx)) }
     val api = remember(server, token) { if (server.isBlank()) null else Api(server, token) }
 
-    var screen by remember { mutableStateOf<Screen>(if (server.isBlank()) Screen.Settings else Screen.Albums) }
+    var tab by remember { mutableStateOf<Route>(Route.Albums) }
+    val stack = remember { mutableStateListOf<Route>().apply { if (server.isBlank()) add(Route.Settings) } }
+    val top = stack.lastOrNull() ?: tab
+    fun push(r: Route) = stack.add(r)
+    fun pop() { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
 
-    // Estado da lista de álbuns fica aqui para não recarregar ao voltar de um álbum.
+    // Dados das abas ficam aqui para não recarregar ao voltar de outra tela.
     var albums by remember(api) { mutableStateOf<List<Album>?>(null) }
     var albumsError by remember(api) { mutableStateOf<String?>(null) }
-    var reload by remember { mutableIntStateOf(0) }
-    val gridState = rememberLazyGridState()
+    var albumsReload by remember { mutableIntStateOf(0) }
+    var artists by remember(api) { mutableStateOf<List<Artist>?>(null) }
+    var artistsError by remember(api) { mutableStateOf<String?>(null) }
+    var artistsReload by remember { mutableIntStateOf(0) }
+    var searchQuery by remember { mutableStateOf("") }
+    val albumsGrid = rememberLazyGridState()
 
-    LaunchedEffect(api, reload) {
+    LaunchedEffect(api, albumsReload) {
         if (api == null) return@LaunchedEffect
         albumsError = null
-        try {
-            albums = api.albums()
-        } catch (e: Exception) {
-            albumsError = e.message ?: e.toString()
-        }
+        try { albums = api.albums() } catch (e: Exception) { albumsError = e.message ?: e.toString() }
+    }
+    LaunchedEffect(api, artistsReload, tab) {
+        if (api == null || tab != Route.Artists || (artists != null && artistsReload == 0)) return@LaunchedEffect
+        artistsError = null
+        try { artists = api.artists() } catch (e: Exception) { artistsError = e.message ?: e.toString() }
     }
 
     val ui = rememberPlayerUi(controller)
+    BackHandler(enabled = stack.isNotEmpty() && !(top == Route.Settings && api == null)) { pop() }
 
-    BackHandler(enabled = screen != Screen.Albums && api != null) { screen = Screen.Albums }
+    val fullScreen = top == Route.Now || top == Route.Queue || (top == Route.Settings && api == null)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = { if (ui.title != null) MiniPlayer(ui, controller) },
+        bottomBar = {
+            if (!fullScreen) {
+                Column {
+                    if (ui.hasItem) MiniPlayer(ui, controller) { push(Route.Now) }
+                    NavigationBar(containerColor = Color.Black) {
+                        tabs.forEach { t ->
+                            NavigationBarItem(
+                                selected = stack.isEmpty() && tab == t.route,
+                                onClick = { tab = t.route; stack.clear() },
+                                icon = { Icon(t.icon, contentDescription = null) },
+                                label = { Text(t.label) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = Color.White,
+                                    selectedTextColor = Color.White,
+                                    indicatorColor = Color(0xFF2A2A2A),
+                                    unselectedIconColor = Muted,
+                                    unselectedTextColor = Muted,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        },
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            when (val s = screen) {
-                Screen.Settings -> SettingsScreen(server, token) { srv, tok ->
+            if (api == null || top == Route.Settings) {
+                SettingsScreen(server, token, canGoBack = api != null, onBack = { pop() }) { srv, tok ->
                     Prefs.save(ctx, srv, tok)
                     server = srv
                     token = tok
-                    screen = Screen.Albums
+                    stack.clear()
                 }
-
-                Screen.Albums -> api?.let {
-                    AlbumsScreen(
-                    api = it,
-                    albums = albums,
-                    error = albumsError,
-                    gridState = gridState,
-                    onReload = { reload++ },
-                    onOpen = { screen = Screen.AlbumDetail(it) },
-                    onSettings = { screen = Screen.Settings },
-                    )
-                }
-
-                is Screen.AlbumDetail -> api?.let {
-                    AlbumScreen(
-                    api = it,
-                    album = s.album,
-                    controller = controller,
-                    currentId = ui.currentId,
-                    onBack = { screen = Screen.Albums },
-                    )
-                }
+                return@Box
             }
-        }
-    }
-}
-
-// ---------------- telas ----------------
-
-@Composable
-private fun SettingsScreen(initialServer: String, initialToken: String, onSave: (String, String) -> Unit) {
-    var server by remember { mutableStateOf(initialServer) }
-    var token by remember { mutableStateOf(initialToken) }
-    var status by remember { mutableStateOf<String?>(null) }
-    var testing by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
-    Column(
-        Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text("Servidor", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Text("Endereço do Discoteca no CasaOS. Ex.: 192.168.0.10:8099", color = Muted)
-        OutlinedTextField(
-            value = server,
-            onValueChange = { server = it },
-            label = { Text("Endereço") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = token,
-            onValueChange = { token = it },
-            label = { Text("Token (opcional)") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row {
-            OutlinedButton(
-                enabled = server.isNotBlank() && !testing,
-                onClick = {
-                    scope.launch {
-                        testing = true
-                        status = try {
-                            val (t, a) = Api(server, token).status()
-                            "✓ Conectado: $t faixas, $a álbuns"
-                        } catch (e: Exception) {
-                            "✗ Falhou: ${e.message ?: e}"
-                        }
-                        testing = false
-                    }
-                },
-            ) { Text("Testar") }
-            Spacer(Modifier.width(12.dp))
-            Button(enabled = server.isNotBlank(), onClick = { onSave(server.trim(), token.trim()) }) {
-                Text("Salvar")
-            }
-        }
-        status?.let { Text(it) }
-    }
-}
-
-@Composable
-private fun AlbumsScreen(
-    api: Api,
-    albums: List<Album>?,
-    error: String?,
-    gridState: LazyGridState,
-    onReload: () -> Unit,
-    onOpen: (Album) -> Unit,
-    onSettings: () -> Unit,
-) {
-    var query by remember { mutableStateOf("") }
-
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Discoteca", fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            TextButton(onClick = onReload) { Text("↻", fontSize = 20.sp) }
-            TextButton(onClick = onSettings) { Text("⚙", fontSize = 20.sp) }
-        }
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("Buscar álbum ou artista") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-        when {
-            error != null -> Column(Modifier.fillMaxSize().padding(24.dp)) {
-                Text("Não foi possível conectar: $error", color = Color(0xFFE5534B))
-                Spacer(Modifier.height(12.dp))
-                Row {
-                    Button(onClick = onReload) { Text("Tentar de novo") }
-                    Spacer(Modifier.width(12.dp))
-                    OutlinedButton(onClick = onSettings) { Text("Configurar") }
-                }
-            }
-
-            albums == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-
-            albums.isEmpty() -> Text(
-                "Biblioteca vazia. Escolha as pastas na página do Discoteca no CasaOS.",
-                color = Muted, modifier = Modifier.padding(24.dp),
-            )
-
-            else -> {
-                val q = query.trim().lowercase()
-                val list = if (q.isEmpty()) albums else albums.filter {
-                    q in it.name.lowercase() || q in it.artist.lowercase()
-                }
-                LazyVerticalGrid(
-                    state = gridState,
-                    columns = GridCells.Adaptive(150.dp),
-                    contentPadding = PaddingValues(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    items(list, key = { it.id }) { a ->
-                        Column(Modifier.clickable { onOpen(a) }) {
-                            Cover(api, a, Modifier.fillMaxWidth().aspectRatio(1f))
-                            Text(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-                            Text(a.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AlbumScreen(
-    api: Api,
-    album: Album,
-    controller: MediaController?,
-    currentId: String?,
-    onBack: () -> Unit,
-) {
-    var tracks by remember(album.id) { mutableStateOf<List<Track>?>(null) }
-    var error by remember(album.id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(album.id) {
-        try {
-            tracks = api.albumTracks(album.id)
-        } catch (e: Exception) {
-            error = e.message ?: e.toString()
-        }
-    }
-
-    LazyColumn(Modifier.fillMaxSize()) {
-        item {
-            TextButton(onClick = onBack, modifier = Modifier.padding(4.dp)) { Text("← Voltar") }
-            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Cover(api, album, Modifier.size(220.dp))
-                Spacer(Modifier.height(14.dp))
-                Text(album.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                Text(listOf(album.artist, album.year).filter { it.isNotBlank() }.joinToString(" · "), color = Muted)
-                Spacer(Modifier.height(14.dp))
-                Button(
-                    enabled = !tracks.isNullOrEmpty() && controller != null,
-                    onClick = { playAlbum(controller, api, album, tracks!!, 0) },
-                ) { Text("▶  Tocar") }
-                Spacer(Modifier.height(8.dp))
-            }
-        }
-        error?.let { msg -> item { Text("Erro: $msg", color = Color(0xFFE5534B), modifier = Modifier.padding(24.dp)) } }
-        itemsIndexed(tracks.orEmpty(), key = { _, t -> t.id }) { i, t ->
-            Row(
-                Modifier.fillMaxWidth()
-                    .clickable { playAlbum(controller, api, album, tracks!!, i) }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(if (t.track > 0) "${t.track}" else "•", color = Muted, modifier = Modifier.width(32.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        t.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        color = if (t.id == currentId) Green else Color.Unspecified,
-                    )
-                    Text("${t.artist} · ${t.format.uppercase()}", fontSize = 12.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Text(formatTime(t.duration), color = Muted, fontSize = 13.sp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun MiniPlayer(ui: PlayerUi, c: MediaController?) {
-    var progress by remember { mutableFloatStateOf(0f) }
-    // Atualiza a barra 1x por segundo, e só enquanto toca com a tela visível.
-    LaunchedEffect(c, ui.isPlaying, ui.currentId) {
-        while (c != null) {
-            val d = c.duration
-            progress = if (d > 0) c.currentPosition.toFloat() / d else 0f
-            if (!ui.isPlaying) break
-            delay(1000)
-        }
-    }
-    Surface(color = Color(0xFF282828)) {
-        Column {
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
-                color = Green,
-                trackColor = Card,
-            )
-            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                AsyncImage(
-                    model = ui.artwork,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(46.dp).clip(RoundedCornerShape(4.dp)).background(Card),
+            when (val r = top) {
+                Route.Albums -> AlbumsScreen(
+                    api, albums, albumsError, albumsGrid,
+                    onReload = { albumsReload++ },
+                    onOpen = { push(Route.AlbumR(it)) },
+                    onSettings = { push(Route.Settings) },
                 )
-                Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                    Text(ui.title ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                    Text(ui.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted, fontSize = 13.sp)
+
+                Route.Artists -> ArtistsScreen(api, artists, artistsError, onReload = { artistsReload++ }) { push(Route.ArtistR(it.id)) }
+
+                Route.Search -> SearchScreen(
+                    api, searchQuery, { searchQuery = it }, controller, ui,
+                    onAlbum = { push(Route.AlbumR(it)) },
+                    onArtist = { push(Route.ArtistR(it.id)) },
+                    onAlbumId = { push(Route.AlbumById(it)) },
+                )
+
+                is Route.AlbumR -> AlbumScreen(api, r.album, controller, ui, onBack = { pop() }) { name ->
+                    push(Route.ArtistR(artistIdFor(name)))
                 }
-                TextButton(onClick = {
-                    c ?: return@TextButton
-                    if (c.isPlaying) {
-                        c.pause()
+
+                is Route.AlbumById -> {
+                    val a = albums?.firstOrNull { it.id == r.id }
+                    if (a != null) {
+                        AlbumScreen(api, a, controller, ui, onBack = { pop() }) { name -> push(Route.ArtistR(artistIdFor(name))) }
                     } else {
-                        if (c.playbackState == Player.STATE_IDLE) c.prepare() // após a parada por inatividade
-                        c.play()
+                        Loading()
                     }
-                }) { Text(if (ui.isPlaying) "⏸" else "▶", fontSize = 22.sp) }
-                TextButton(enabled = ui.hasNext, onClick = { c?.seekToNextMediaItem() }) {
-                    Text("⏭", fontSize = 22.sp)
                 }
+
+                is Route.ArtistR -> ArtistScreen(api, r.id, controller, onBack = { pop() }) { push(Route.AlbumR(it)) }
+
+                Route.Now -> NowPlayingScreen(ui, controller, onClose = { pop() }, onQueue = { push(Route.Queue) })
+
+                Route.Queue -> QueueScreen(ui, controller, onBack = { pop() })
+
+                Route.Settings -> Unit
             }
         }
     }
-}
-
-@Composable
-private fun Cover(api: Api, album: Album, modifier: Modifier) {
-    AsyncImage(
-        model = if (album.hasCover) api.coverUrl(album.id) else null,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier.clip(RoundedCornerShape(6.dp)).background(Card),
-    )
-}
-
-// ---------------- reprodução ----------------
-
-private fun playAlbum(c: MediaController?, api: Api, album: Album, tracks: List<Track>, index: Int) {
-    c ?: return
-    val artwork = if (album.hasCover) Uri.parse(api.coverUrl(album.id)) else null
-    val items = tracks.map { t ->
-        val uri = Uri.parse(api.streamUrl(t.id))
-        MediaItem.Builder()
-            .setMediaId(t.id)
-            .setUri(uri)
-            .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(t.title)
-                    .setArtist(t.artist)
-                    .setAlbumTitle(t.album)
-                    .setArtworkUri(artwork)
-                    .build(),
-            )
-            .build()
-    }
-    c.setMediaItems(items, index, 0L)
-    c.prepare()
-    c.play()
-}
-
-private fun formatTime(seconds: Double): String {
-    val s = seconds.toInt()
-    return "%d:%02d".format(s / 60, s % 60)
 }

@@ -19,7 +19,16 @@ data class Album(
     val artist: String,
     val year: String,
     val trackCount: Int,
+    val duration: Double,
     val hasCover: Boolean,
+)
+
+data class Artist(
+    val id: String,
+    val name: String,
+    val albumCount: Int,
+    val trackCount: Int,
+    val coverAlbumId: String,
 )
 
 data class Track(
@@ -33,6 +42,9 @@ data class Track(
     val format: String,
     val size: Long,
 )
+
+data class ArtistDetail(val artist: Artist, val albums: List<Album>, val tracks: List<Track>)
+data class SearchResult(val artists: List<Artist>, val albums: List<Album>, val tracks: List<Track>)
 
 class Api(server: String, private val token: String) {
 
@@ -70,15 +82,33 @@ class Api(server: String, private val token: String) {
         return o.optInt("tracks") to o.optInt("albums")
     }
 
-    suspend fun albums(): List<Album> {
-        val arr = JSONArray(get("/api/albums"))
-        return List(arr.length()) { parseAlbum(arr.getJSONObject(it)) }
+    suspend fun albums(): List<Album> = JSONArray(get("/api/albums")).mapObj { parseAlbum(it) }
+
+    suspend fun albumTracks(albumId: String): List<Track> =
+        JSONObject(get("/api/albums/$albumId")).getJSONArray("tracks").mapObj { parseTrack(it) }
+
+    suspend fun artists(): List<Artist> = JSONArray(get("/api/artists")).mapObj { parseArtist(it) }
+
+    suspend fun artist(id: String): ArtistDetail {
+        val o = JSONObject(get("/api/artists/$id"))
+        return ArtistDetail(
+            artist = parseArtist(o.getJSONObject("artist")),
+            albums = o.optJSONArray("albums").mapObj { parseAlbum(it) },
+            tracks = o.optJSONArray("tracks").mapObj { parseTrack(it) },
+        )
     }
 
-    suspend fun albumTracks(albumId: String): List<Track> {
-        val arr = JSONObject(get("/api/albums/$albumId")).getJSONArray("tracks")
-        return List(arr.length()) { parseTrack(arr.getJSONObject(it)) }
+    suspend fun search(q: String): SearchResult {
+        val o = JSONObject(get("/api/search?q=" + URLEncoder.encode(q, "UTF-8")))
+        return SearchResult(
+            artists = o.optJSONArray("artists").mapObj { parseArtist(it) },
+            albums = o.optJSONArray("albums").mapObj { parseAlbum(it) },
+            tracks = o.optJSONArray("tracks").mapObj { parseTrack(it) },
+        )
     }
+
+    private fun <T> JSONArray?.mapObj(f: (JSONObject) -> T): List<T> =
+        if (this == null) emptyList() else List(length()) { f(getJSONObject(it)) }
 
     private fun parseAlbum(o: JSONObject) = Album(
         id = o.getString("id"),
@@ -86,7 +116,16 @@ class Api(server: String, private val token: String) {
         artist = o.optString("artist"),
         year = o.optString("year"),
         trackCount = o.optInt("trackCount"),
+        duration = o.optDouble("duration", 0.0),
         hasCover = o.optBoolean("hasCover"),
+    )
+
+    private fun parseArtist(o: JSONObject) = Artist(
+        id = o.getString("id"),
+        name = o.optString("name"),
+        albumCount = o.optInt("albumCount"),
+        trackCount = o.optInt("trackCount"),
+        coverAlbumId = o.optString("coverAlbumId"),
     )
 
     private fun parseTrack(o: JSONObject) = Track(
@@ -109,4 +148,12 @@ object Prefs {
     fun save(c: Context, server: String, token: String) {
         sp(c).edit().putString("server", server).putString("token", token).apply()
     }
+
+    /** Tamanho máximo do cache de músicas, em MB (0 = desligado). */
+    fun cacheMb(c: Context): Int = sp(c).getInt("cacheMb", 1024)
+    fun setCacheMb(c: Context, mb: Int) = sp(c).edit().putInt("cacheMb", mb).apply()
+
+    /** Pedido para apagar o cache na próxima vez que o serviço iniciar. */
+    fun clearCacheRequested(c: Context): Boolean = sp(c).getBoolean("clearCache", false)
+    fun setClearCacheRequested(c: Context, v: Boolean) = sp(c).edit().putBoolean("clearCache", v).apply()
 }
